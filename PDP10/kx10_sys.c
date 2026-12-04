@@ -123,6 +123,9 @@ DEVICE *sim_devices[] = {
 #endif
 #endif
 #endif
+#if (NUM_DEVS_TF > 0)
+    &tf_dev,
+#endif
 #if (NUM_DEVS_TU > 0)
     &tua_dev,
 #endif
@@ -161,6 +164,9 @@ DEVICE *sim_devices[] = {
 #endif
 #if (NUM_DEVS_PCLK > 0)
     &pclk_dev,
+#endif
+#if (NUM_DEVS_RTI > 0)
+    &rti_dev,
 #endif
 #if (NUM_DEVS_DPY > 0)
     &dpy_dev,
@@ -947,9 +953,15 @@ static const char *opcode[] = {
 #if KL | KS
 "UJEN",         "GFAD", "GFSB", "JSYS", "ADJSP", "GFMP", "GFDV ",
 "DFAD", "DFSB", "DFMP", "DFDV", "DADD", "DSUB", "DMUL", "DDIV",
-#else
+#elif KI
 "UJEN", "MUUO101", "MUUO102", "JSYS", "MUUO104", "MUUO105", "MUUO106",
 "DFAD", "DFSB", "DFMP", "DFDV", "MUUO114", "MUUO115", "MUUO116", "MUUO117",
+#elif BBN
+"UMOVE", "UMOVEI", "UMOVEM", "UMOVES", "JSYS", "MUUO105", "MUUO106",
+"MUUO107", "MUUO111", "MUUO112", "MUUO113", "MUUO114", "MUUO115", "MUUO116", "MUUO117",
+#else
+"MUUO100", "MUUO101", "MUUO102", "MUUO103", "MUUO104", "MUUO105", "MUUO106",
+"MUUO107", "MUUO111", "MUUO112", "MUUO113", "MUUO114", "MUUO115", "MUUO116", "MUUO117",
 #endif
 "DMOVE", "DMOVN", "FIX", "EXTEND", "DMOVEM", "DMOVNM", "FIXR", "FLTR",
 "UFA", "DFN", "FSC", "ADJBP", "ILDB", "LDB", "IDPB", "DPB",

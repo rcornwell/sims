@@ -33,6 +33,7 @@ add_simulator(pdp10-ka
         ${KA10D}/kx10_cp.c
         ${KA10D}/kx10_tu.c
         ${KA10D}/kx10_rs.c
+        ${KA10D}/ka10_rti.c
         ${KA10D}/ka10_pd.c
         ${KA10D}/kx10_rh.c
         ${KA10D}/kx10_imp.c
@@ -52,13 +53,14 @@ add_simulator(pdp10-ka
         ${KA10D}/pdp6_dcs.c
         ${KA10D}/ka10_dpk.c
         ${KA10D}/kx10_dpy.c
-        ka10_ai.c
+        ${KA10D}/ka10_ai.c
         ${KA10D}/ka10_iii.c
         ${KA10D}/kx10_disk.c
-        ka10_pclk.c
-        ka10_tv.c
+        ${KA10D}/ka10_pclk.c
+        ${KA10D}/ka10_tf.c
+        ${KA10D}/ka10_tv.c
         ${KA10D}/kx10_ddc.c
-        ka10_dd.c
+        ${KA10D}/ka10_dd.c
         ${DISPLAY340}
     INCLUDES
         ${KA10D}
