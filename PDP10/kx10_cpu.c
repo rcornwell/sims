@@ -9308,7 +9308,9 @@ jrstf:
     case 0266: /* JSA */ /* FBR|SCE */
               AR = ((AR & RMASK) << 18) | ((PC + 1) & RMASK);
               MB = BR;
-              set_reg(AC, AR);
+              if (Mem_write(0, 0)) {
+                 goto last;
+              }
 #if !PDP6
               if (uuo_cycle | pi_cycle) {
                  FLAGS &= ~(USER|PUBLIC); /* Clear USER */
@@ -9325,9 +9327,7 @@ jrstf:
                   pc_sect = cur_sect;
 #endif
               PC = AB;
-              if (Mem_write(0, 0)) {
-                 goto last;
-              }
+              set_reg(AC, AR);
               break;
 
     case 0267: /* JRA */
