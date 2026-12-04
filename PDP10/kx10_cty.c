@@ -76,6 +76,7 @@ MTAB cty_mod[] = {
 
 REG cty_reg[] = {
     { HRDATAD (WRU, sim_int_char, 8, "interrupt character") },
+    { DRDATAD (TIME, cty_unit[0].wait, 24, "output character delay"), PV_LEFT },
     { 0 }
     };
 
@@ -99,6 +100,8 @@ t_stat cty_devio(uint32 dev, uint64 *data) {
         break;
      case CONO:
          res = *data;
+         sim_debug(DEBUG_CONO, &cty_dev, "CTY CONO %06llo %06o %06o\n",
+                   res, cty_unit[0].STATUS, cty_unit[1].STATUS);
          cty_unit[0].PIA = res & 07;
          cty_unit[1].PIA = res & 07;
          cty_unit[0].PIA &= ~(KEY_TST);
@@ -106,6 +109,9 @@ t_stat cty_devio(uint32 dev, uint64 *data) {
          cty_unit[0].STATUS |= (res & (TEL_RDY | TEL_BSY | KEY_TST));
          cty_unit[1].STATUS &= ~((res >> 4) & (KEY_RDY | KEY_BSY));
          cty_unit[1].STATUS |= (res & (KEY_RDY | KEY_BSY));
+         sim_debug(DEBUG_CONO, &cty_dev, "CTY CONO %06o %06o %06o %06o\n",
+                   cty_unit[0].STATUS, cty_unit[1].STATUS,
+                   TEL_RDY, KEY_RDY);
          if ((cty_unit[0].STATUS & TEL_RDY) || (cty_unit[1].STATUS & KEY_RDY))
              set_interrupt(dev, cty_unit[0].PIA);
          else
@@ -142,14 +148,17 @@ t_stat ctyo_svc (UNIT *uptr)
 
     if (uptr->DATA != 0) {
         ch = sim_tt_outcvt ( uptr->DATA, TT_GET_MODE (uptr->flags)) ;
-        if ((r = sim_putchar_s (ch)) != SCPE_OK) {   /* output; error? */
+        /* (a negative value means the mode drops this character) */
+        if (ch >= 0 && (r = sim_putchar_s (ch)) != SCPE_OK) {   /* output; error? */
             sim_activate (uptr, uptr->wait);               /* try again */
             return ((r == SCPE_STALL)? SCPE_OK: r);        /* !stall? report */
         }
     }
     uptr->STATUS &= ~TEL_BSY;
-    uptr->STATUS |= TEL_RDY;
-    set_interrupt(CTY_DEVNUM, uptr->PIA);
+    if (1 || uptr->PIA) {
+      uptr->STATUS |= TEL_RDY;
+      set_interrupt(CTY_DEVNUM, uptr->PIA);
+    }
     return SCPE_OK;
 }
 
