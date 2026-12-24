@@ -118,10 +118,32 @@
 #define REMOTE_WRT      0xF1           /* Write */
 #define REMOTE_WSF      0xF3           /* Write structured field */
 
+/* Buffer orders that change the buffer address or have operands */
+#define ORDER_PT        0x05           /* Program tab */
+#define ORDER_GE        0x08           /* Graphic escape */
+#define ORDER_SBA       0x11           /* Set buffer address */
+#define ORDER_EUA       0x12           /* Erase unprotected to address */
+#define ORDER_IC        0x13           /* Insert cursor */
+#define ORDER_SF        0x1D           /* Start field */
+#define ORDER_SA        0x28           /* Set attribute */
+#define ORDER_SFE       0x29           /* Start field extended */
+#define ORDER_MF        0x2C           /* Modify field */
+#define ORDER_RA        0x3C           /* Repeat to address */
+
 struct _line {
     uint16        option_state[256];   /* Current telnet state */
     uint8         state;               /* Current line status */
     char          term_type[50];       /* Current terminal type */
+    uint16        pos;                 /* Current buffer address */
+    uint8         alt;                 /* Alternate screen size in use */
+    uint8         order;               /* Order being written */
+    uint16        need;                /* Operand bytes still to come */
+    uint8         nargs;               /* Number of operands saved */
+    uint8         args[2];             /* First operands of order */
+    uint8         chained;             /* Last write was chained */
+    uint8         hdr;                 /* AID and cursor bytes to come */
+    uint8         pair;                /* Next byte belongs to last one */
+    uint16        skip;                /* Buffer positions to skip */
 } line_data[NUM_UNITS_SCOM];
 
 extern int32     tmxr_poll;
@@ -133,6 +155,8 @@ t_stat      scom_reset(DEVICE *dptr);
 t_stat      scom_scan(UNIT *uptr);
 t_stat      scom_readinput(UNIT *uptr);
 int         scom_recv_char(UNIT *uptr, int unit, uint8 ch);
+void        scom_track(struct _line *data, uint8 ch);
+int         scom_skip(struct _line *data, uint8 ch);
 void        scom_sendoption(UNIT *uptr, int unit, uint8 state, uint8 opt);
 t_stat      scom_attach(UNIT *uptr, CONST char *);
 t_stat      scom_detach(UNIT *uptr);
@@ -301,6 +325,7 @@ t_stat scoml_srv(UNIT * uptr)
     DEVICE             *dptr = find_dev_from_unit(uptr);
     int                 unit = (uptr - dptr->units);
     int                 cmd = uptr->CMD & 0xff;
+    struct _line        *data = (struct _line *)(uptr->up7);
     uint8               ch;
 
     if (scom_ldsc[unit].conn == 0 && cmd != CMD_SENSE) {
@@ -360,6 +385,9 @@ t_stat scoml_srv(UNIT * uptr)
                      sim_activate(uptr, 200);
                      return scom_readinput(uptr);
                  }
+                 data->skip = 0;
+                 data->hdr = 3;
+                 data->pair = 0;
                   /* Send cmd IAC EOR */
                  if (tmxr_rqln(&scom_ldsc[unit]) == 0) {
                      sim_debug(DEBUG_DETAIL, dptr, "unit=%d Send read cmd %x\n",
@@ -370,7 +398,12 @@ t_stat scoml_srv(UNIT * uptr)
                          tmxr_putc_ln( &scom_ldsc[unit], REMOTE_RM);
                      tmxr_putc_ln( &scom_ldsc[unit], IAC);
                      tmxr_putc_ln( &scom_ldsc[unit], EOR);
+                     /* Read buffer chained to a write starts at the
+                        current buffer address, terminal sends it all */
+                     if (cmd == CMD_RD && data->chained)
+                         data->skip = data->pos;
                  }
+                 data->chained = 0;
                  uptr->STATUS |= RECV;
              }
              sim_activate(uptr, 200);
@@ -409,19 +442,29 @@ write:
                          ch);
                  tmxr_putc_ln( &scom_ldsc[unit], ch);
                  uptr->STATUS |= SEND;
+                 if (cmd == CMD_WRER || cmd == CMD_WRERALT) {
+                     data->pos = 0;
+                     data->alt = (cmd == CMD_WRERALT);
+                 }
+                 data->order = 0;        /* First byte is the WCC */
+                 data->need = 1;
+                 data->nargs = 0;
              }
              if (chan_read_byte (addr, &ch)) {
                  tmxr_putc_ln( &scom_ldsc[unit], IAC);
                  tmxr_putc_ln( &scom_ldsc[unit], EOR);
                  uptr->CMD &= ~(0xff);
                  uptr->STATUS &= ~(SEND);
+                 data->chained = (cmd == CMD_WR || cmd == CMD_WRER ||
+                              cmd == CMD_WRERALT) && chan_chained(addr);
                  sim_debug(DEBUG_CMD, dptr, "COM: unit=%d eor\n", unit);
                  chan_end(addr, SNS_CHNEND|SNS_DEVEND);
              } else {
-                 int32 data;
-                 data = ebcdic_to_ascii[ch];
+                 int32 asc;
+                 asc = ebcdic_to_ascii[ch];
                  sim_debug(DEBUG_CMD, dptr, "COM: unit=%d send %02x '%c'\n",
-                              unit, ch, isprint(data)? data: '^');
+                              unit, ch, isprint(asc)? asc: '^');
+                 scom_track(data, ch);
                  tmxr_putc_ln( &scom_ldsc[unit], ch);
                  if (ch == IAC)
                      tmxr_putc_ln( &scom_ldsc[unit], ch);
@@ -494,6 +537,115 @@ t_stat scom_scan(UNIT * uptr)
     return SCPE_OK;
 }
 
+/* Number of positions on screen, or 0 if not known */
+static uint32
+scom_size(struct _line *data)
+{
+    const char          *type = &data->term_type[2];
+
+    if (data->alt == 0)
+        return 1920;
+    if (strncmp(type, "IBM-327", 7) != 0 || strlen(type) < 10)
+        return 0;
+    switch (type[9]) {
+    case '2': return 1920;
+    case '3': return 2560;
+    case '4': return 3440;
+    case '5': return 3564;
+    }
+    return 0;
+}
+
+/*
+ * Follow the buffer address through the data of a write command. Program tab
+ * is not followed, since that depends on what is on the screen.
+ */
+void
+scom_track(struct _line *data, uint8 ch)
+{
+    uint32              pos = data->pos;
+    uint32              size = scom_size(data);
+
+    if (data->need == 0) {
+        data->order = ch;
+        data->nargs = 0;
+        switch (ch) {
+        case ORDER_SBA:
+        case ORDER_EUA:
+        case ORDER_SA:
+             data->need = 2;
+             return;
+        case ORDER_RA:
+             data->need = 3;
+             return;
+        case ORDER_GE:
+        case ORDER_SF:
+        case ORDER_SFE:
+        case ORDER_MF:
+             data->need = 1;
+             return;
+        case ORDER_IC:
+        case ORDER_PT:
+             return;
+        }
+        pos++;
+    } else {
+        if (data->nargs < 2)
+            data->args[data->nargs++] = ch;
+        if (data->order == ORDER_RA && data->need == 1 && ch == ORDER_GE)
+            return;                    /* Character follows */
+        if (--data->need != 0)
+            return;
+        switch (data->order) {
+        case ORDER_SBA:
+        case ORDER_EUA:
+        case ORDER_RA:
+             if ((data->args[0] & 0xC0) == 0)     /* 14 bit address */
+                 pos = (data->args[0] << 8) | data->args[1];
+             else
+                 pos = ((data->args[0] & 0x3F) << 6) | (data->args[1] & 0x3F);
+             break;
+        case ORDER_SFE:
+             pos++;
+             /* Fall through */
+        case ORDER_MF:                 /* Count of attribute pairs */
+             data->need = 2 * ch;
+             data->order = 0;
+             break;
+        case ORDER_GE:
+        case ORDER_SF:
+             pos++;
+             break;
+        }
+    }
+    if (size != 0)
+        pos %= size;
+    data->pos = (uint16)pos;
+}
+
+/*
+ * Check if character of a read buffer reply is in front of the address the
+ * read starts at. The AID and cursor address are always sent.
+ */
+int
+scom_skip(struct _line *data, uint8 ch)
+{
+    if (data->hdr != 0) {
+        data->hdr--;
+        return 0;
+    }
+    if (data->skip == 0)
+        return 0;
+    /* These take two bytes for one position */
+    if (data->pair == 0 && (ch == ORDER_SF || ch == ORDER_GE)) {
+        data->pair = 1;
+    } else {
+        data->pair = 0;
+        data->skip--;
+    }
+    return 1;
+}
+
 /*
  * Pass one character of an input record to the channel. Returns 1 if the
  * channel did not want it, the read is then over and the rest of the record
@@ -505,6 +657,8 @@ scom_recv_char(UNIT *uptr, int unit, uint8 ch)
     uint16              addr = GET_UADDR(uptr->CMD);
 
     if ((uptr->STATUS & (RECV|FLUSH)) != RECV)
+        return 0;
+    if (scom_skip((struct _line *)(uptr->up7), ch))
         return 0;
     sim_debug(DEBUG_DETAIL, &scoml_dev, "unit=%d sent %x\n", unit, ch);
     if (chan_write_byte( addr, &ch)) {

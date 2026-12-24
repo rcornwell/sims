@@ -769,6 +769,16 @@ chan_end(uint16 addr, uint8 flags) {
 }
 
 /*
+ * Return true if current command is chained to another one.
+ */
+int
+chan_chained(uint16 addr) {
+    struct _chanctl *chan = find_subchan(addr);
+
+    return chan != NULL && (chan->ccw_flags & FLAG_CC) != 0;
+}
+
+/*
  * Save full csw.
  */
 void

@@ -364,6 +364,7 @@ int  chan_read_byte(uint16 addr, uint8 *data);
 int  chan_write_byte(uint16 addr, uint8 *data);
 void set_devattn(uint16 addr, uint8 flags);
 void chan_end(uint16 addr, uint8 flags);
+int  chan_chained(uint16 addr);
 int  startio(uint16 addr);
 int testio(uint16 addr);
 int haltio(uint16 addr);
