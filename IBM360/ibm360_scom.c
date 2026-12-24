@@ -53,6 +53,7 @@
 #define ATTN               0x04000    /* Send attention signal */
 #define HALT               0x08000    /* Halt operation */
 #define CONN               0x10000    /* Device connected */
+#define FLUSH              0x20000    /* Drop rest of current input record */
 
 #define NEG_DONE           0          /* Negotiation done */
 #define NEG_TERM           1          /* Terminal option sent */
@@ -131,6 +132,7 @@ t_stat      scoml_srv(UNIT *uptr);
 t_stat      scom_reset(DEVICE *dptr);
 t_stat      scom_scan(UNIT *uptr);
 t_stat      scom_readinput(UNIT *uptr);
+int         scom_recv_char(UNIT *uptr, int unit, uint8 ch);
 void        scom_sendoption(UNIT *uptr, int unit, uint8 state, uint8 opt);
 t_stat      scom_attach(UNIT *uptr, CONST char *);
 t_stat      scom_detach(UNIT *uptr);
@@ -353,6 +355,11 @@ t_stat scoml_srv(UNIT * uptr)
          }
          if ((uptr->STATUS & ENAB) != 0) {
              if ((uptr->STATUS & RECV) == 0) {
+                 /* Finish off previous record before asking for a new one */
+                 if ((uptr->STATUS & FLUSH) != 0) {
+                     sim_activate(uptr, 200);
+                     return scom_readinput(uptr);
+                 }
                   /* Send cmd IAC EOR */
                  if (tmxr_rqln(&scom_ldsc[unit]) == 0) {
                      sim_debug(DEBUG_DETAIL, dptr, "unit=%d Send read cmd %x\n",
@@ -459,7 +466,7 @@ t_stat scom_scan(UNIT * uptr)
             data->option_state[i] = 0;
         scom_sendoption(line, ln, DO, OPTION_TERMINAL);
         line->STATUS |= ENAB|DATA|INIT1|CONN;
-        line->STATUS &= ~(RECV|SEND);
+        line->STATUS &= ~(RECV|SEND|FLUSH);
         line->SNS = 0;
         sim_activate(line, 2000);
     }
@@ -467,6 +474,9 @@ t_stat scom_scan(UNIT * uptr)
     /* See if a line is disconnected with no scommand on it. */
     for (ln = 0; ln < scom_desc.lines; ln++) {
         line = &scoml_unit[ln];
+        /* Left over input is not a request for attention */
+        if ((line->STATUS & (RECV|FLUSH)) == FLUSH)
+            (void)scom_readinput(line);
         if ((line->STATUS & (SEND|ENAB)) == ENAB &&
                   tmxr_rqln(&scom_ldsc[ln]) > 0) {
             set_devattn(GET_UADDR(line->CMD), SNS_ATTN);
@@ -482,6 +492,29 @@ t_stat scom_scan(UNIT * uptr)
     tmxr_poll_tx(&scom_desc);
     tmxr_poll_rx(&scom_desc);
     return SCPE_OK;
+}
+
+/*
+ * Pass one character of an input record to the channel. Returns 1 if the
+ * channel did not want it, the read is then over and the rest of the record
+ * will be dropped.
+ */
+int
+scom_recv_char(UNIT *uptr, int unit, uint8 ch)
+{
+    uint16              addr = GET_UADDR(uptr->CMD);
+
+    if ((uptr->STATUS & (RECV|FLUSH)) != RECV)
+        return 0;
+    sim_debug(DEBUG_DETAIL, &scoml_dev, "unit=%d sent %x\n", unit, ch);
+    if (chan_write_byte( addr, &ch)) {
+        uptr->CMD &= ~(0xff);
+        uptr->STATUS &= ~(RECV);
+        uptr->STATUS |= FLUSH;
+        chan_end(addr, SNS_CHNEND|SNS_DEVEND);
+        return 1;
+    }
+    return 0;
 }
 
 /* Process characters from remote */
@@ -504,15 +537,8 @@ scom_readinput(UNIT *uptr)
                  data->state = TS_IAC;
                  break;
              }
-             if (uptr->STATUS & RECV) {
-                 sim_debug(DEBUG_DETAIL, dptr, "unit=%d sent %x\n", unit, ch);
-                 if (chan_write_byte( addr, &ch)) {
-                     uptr->CMD &= ~(0xff);
-                     uptr->STATUS &= ~(RECV);
-                     chan_end(addr, SNS_CHNEND|SNS_DEVEND);
-                     return SCPE_OK;
-                 }
-             }
+             if (scom_recv_char(uptr, unit, ch))
+                 return SCPE_OK;
              break;
         case TS_SB:
              if (ch == IAC) {
@@ -542,16 +568,8 @@ scom_readinput(UNIT *uptr)
 
              case IAC:
                   data->state = TS_DATA;
-                  if (uptr->STATUS & RECV) {
-                      sim_debug(DEBUG_DETAIL, dptr, "unit=%d sent %x\n", unit,
-                                  ch);
-                      if (chan_write_byte( addr, &ch)) {
-                          uptr->CMD &= ~(0xff);
-                          uptr->STATUS &= ~(RECV);
-                          chan_end(addr, SNS_CHNEND|SNS_DEVEND);
-                          return SCPE_OK;
-                      }
-                  }
+                  if (scom_recv_char(uptr, unit, ch))
+                      return SCPE_OK;
                   break;
 
              case SB:
@@ -575,6 +593,10 @@ scom_readinput(UNIT *uptr)
              case BREAK:
              case EOR:
                   data->state = TS_DATA;
+                  if (uptr->STATUS & FLUSH) {
+                      uptr->STATUS &= ~(FLUSH);
+                      return SCPE_OK;
+                  }
                   if (uptr->STATUS & RECV) {
                       uptr->CMD &= ~(0xff);
                       uptr->STATUS &= ~(RECV);
