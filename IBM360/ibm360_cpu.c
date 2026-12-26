@@ -4390,7 +4390,7 @@ fpnorm:
                     src2 = (uint32)((src2L >> 32) & MMASK);
                     dest = src2 + 1;
                     /* If overflow, shift right 4 bits */
-                    if (dest & CMASK) {
+                    if (dest & SNMASK) {
                         dest >>= 4;
                         e1 ++;
                         if (e1 >= 128) {
@@ -4403,7 +4403,7 @@ fpnorm:
                     if (fill)
                        dest |= MSIGN;
                  } else
-                    dest = src2;
+                    dest = (uint32)(src2L >> 32);
                  fpregs[reg1] = (((t_uint64)dest) << 32) | (fpregs[reg1] & LMASKL);
                  break;
 
@@ -4428,7 +4428,7 @@ fpnorm:
                     destL = src2L + 1;
 
                     /* If overflow, shift right 4 bits */
-                    if (destL & CMASKL) {
+                    if (destL & SNMASKL) {
                         destL >>= 4;
                         e1 ++;
                         if (e1 >= 128) {
